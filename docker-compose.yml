@@ -1,0 +1,218 @@
+name: campus-assignment3
+
+x-app-environment: &app-environment
+  POSTGRES_HOST: postgres
+  POSTGRES_DB: ${POSTGRES_DB:-campus}
+  POSTGRES_USER: ${POSTGRES_USER:-campus}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-coursework-change-me}
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+  DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
+  REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS:-10}
+  RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-1000}
+  RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-10}
+  ENVIRONMENT: local
+  FAULT_DELAY_ENABLED: ${FAULT_DELAY_ENABLED:-false}
+  FAULT_DELAY_MS: ${FAULT_DELAY_MS:-500}
+  FAULT_EVERY_N_REQUESTS: ${FAULT_EVERY_N_REQUESTS:-1}
+x-replica-common: &replica-common
+  build:
+    context: .
+    target: base
+  restart: unless-stopped
+  depends_on:
+    postgres: {condition: service_healthy}
+    log-init: {condition: service_completed_successfully}
+
+services:
+  log-init:
+    image: busybox:1.37
+    user: root
+    command: [sh, -c, "mkdir -p /var/log/campus && chmod 0777 /var/log/campus"]
+    volumes: [app_logs:/var/log/campus]
+
+  postgres:
+    image: postgres:16.9-bookworm
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-campus}
+      POSTGRES_USER: ${POSTGRES_USER:-campus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-coursework-change-me}
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  app-a:
+    <<: *replica-common
+    environment: {<<: *app-environment, REPLICA_ID: A, LOG_FILE: /var/log/campus/A-http.jsonl}
+    volumes: [app_logs:/var/log/campus]
+    expose: [8000]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 15s
+  app-b:
+    <<: *replica-common
+    environment: {<<: *app-environment, REPLICA_ID: B, LOG_FILE: /var/log/campus/B-http.jsonl}
+    volumes: [app_logs:/var/log/campus]
+    expose: [8000]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 15s
+  app-c:
+    <<: *replica-common
+    environment: {<<: *app-environment, REPLICA_ID: C, LOG_FILE: /var/log/campus/C-http.jsonl}
+    volumes: [app_logs:/var/log/campus]
+    expose: [8000]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 15s
+
+  grpc-a:
+    <<: *replica-common
+    command: [python, -m, assignment2.grpc_server]
+    environment: {<<: *app-environment, REPLICA_ID: A, LOG_FILE: /var/log/campus/A-grpc.jsonl}
+    volumes: [app_logs:/var/log/campus]
+    expose: [50051, 8001]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8001/metrics', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 15s
+  grpc-b:
+    <<: *replica-common
+    command: [python, -m, assignment2.grpc_server]
+    environment: {<<: *app-environment, REPLICA_ID: B, LOG_FILE: /var/log/campus/B-grpc.jsonl}
+    volumes: [app_logs:/var/log/campus]
+    expose: [50051, 8001]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8001/metrics', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 15s
+  grpc-c:
+    <<: *replica-common
+    command: [python, -m, assignment2.grpc_server]
+    environment: {<<: *app-environment, REPLICA_ID: C, LOG_FILE: /var/log/campus/C-grpc.jsonl}
+    volumes: [app_logs:/var/log/campus]
+    expose: [50051, 8001]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8001/metrics', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 15s
+
+  envoy:
+    image: envoyproxy/envoy:v1.35.0
+    command: [envoy, -c, /etc/envoy/envoy.yaml, --log-level, info]
+    environment: {ENVOY_CONFIG: "${ENVOY_CONFIG:-baseline}"}
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-8100}:10000"
+      - "127.0.0.1:${GRPC_PORT:-51051}:10001"
+      - "127.0.0.1:9902:9901"
+    volumes:
+      - ./observability/envoy/${ENVOY_CONFIG:-baseline}.yaml:/etc/envoy/envoy.yaml:ro
+      - app_logs:/var/log/campus
+    depends_on:
+      app-a: {condition: service_healthy}
+      grpc-a: {condition: service_healthy}
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.4.0
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=7d]
+    ports: ["127.0.0.1:9091:9090"]
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on: [envoy]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:12.0.1
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local-coursework-change-me}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    ports: ["127.0.0.1:3001:3000"]
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
+    restart: unless-stopped
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.0
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports: ["127.0.0.1:9201:9200"]
+    volumes: [elasticsearch_data:/usr/share/elasticsearch/data]
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS http://localhost:9200/_cluster/health?wait_for_status=yellow >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.19.0
+    user: root
+    command: [--strict.perms=false, -e, -c, /usr/share/filebeat/filebeat.yml]
+    volumes:
+      - ./observability/filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - app_logs:/var/log/campus:ro
+      - filebeat_data:/usr/share/filebeat/data
+    depends_on:
+      elasticsearch: {condition: service_healthy}
+    restart: unless-stopped
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.19.0
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      XPACK_SECURITY_ENABLED: "false"
+    ports: ["127.0.0.1:5602:5601"]
+    depends_on: [elasticsearch]
+    restart: unless-stopped
+
+  tests:
+    profiles: [test]
+    build: {context: ., target: test}
+    environment:
+      TEST_DATABASE_URL: postgresql+asyncpg://test:local-test-only@postgres-test:5432/campus_test
+      LOG_FILE: /tmp/test-app.jsonl
+    depends_on: {postgres-test: {condition: service_healthy}}
+  postgres-test:
+    profiles: [test]
+    image: postgres:16.9-bookworm
+    environment: {POSTGRES_DB: campus_test, POSTGRES_USER: test, POSTGRES_PASSWORD: local-test-only}
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U test -d campus_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  app_logs:
+  prometheus_data:
+  grafana_data:
+  elasticsearch_data:
+  filebeat_data:

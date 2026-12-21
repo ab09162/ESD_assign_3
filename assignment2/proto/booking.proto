@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package campus.booking.v1;
+
+import "google/protobuf/timestamp.proto";
+
+service BookingService {
+  rpc CreateBooking(CreateBookingRequest) returns (Booking);
+}
+
+message CreateBookingRequest {
+  int32 room_id = 1;
+  google.protobuf.Timestamp start_time = 2;
+  google.protobuf.Timestamp end_time = 3;
+  string idempotency_key = 4;
+}
+
+message Booking {
+  string id = 1;
+  int32 room_id = 2;
+  google.protobuf.Timestamp start_time = 3;
+  google.protobuf.Timestamp end_time = 4;
+  string status = 5;
+  google.protobuf.Timestamp created_at = 6;
+}

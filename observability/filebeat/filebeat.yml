@@ -1,0 +1,24 @@
+filebeat.inputs:
+- type: filestream
+  id: campus-json-lines
+  enabled: true
+  paths: [/var/log/campus/*.jsonl]
+  parsers:
+  - ndjson:
+      target: ""
+      add_error_key: true
+      overwrite_keys: true
+processors:
+- rename:
+    fields:
+    - from: service
+      to: app_service
+    ignore_missing: true
+    fail_on_error: false
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  index: "campus-a3-%{+yyyy.MM.dd}"
+setup.template.name: campus-a3
+setup.template.pattern: campus-a3*
+setup.template.overwrite: true
+setup.ilm.enabled: false

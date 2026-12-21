@@ -1,0 +1,24 @@
+global:
+  scrape_interval: 2s
+scrape_configs:
+- job_name: http-replicas
+  static_configs:
+  - targets: [app-a:8000]
+    labels: {replica: A, interface: http}
+  - targets: [app-b:8000]
+    labels: {replica: B, interface: http}
+  - targets: [app-c:8000]
+    labels: {replica: C, interface: http}
+- job_name: grpc-replicas
+  metrics_path: /metrics
+  static_configs:
+  - targets: [grpc-a:8001]
+    labels: {replica: A, interface: grpc}
+  - targets: [grpc-b:8001]
+    labels: {replica: B, interface: grpc}
+  - targets: [grpc-c:8001]
+    labels: {replica: C, interface: grpc}
+- job_name: envoy
+  metrics_path: /stats/prometheus
+  static_configs:
+  - targets: [envoy:9901]
